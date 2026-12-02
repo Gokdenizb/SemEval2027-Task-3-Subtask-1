@@ -1,0 +1,28 @@
+# Subtask 1a. Track 1b is not configured here.
+# distance_threshold is an untuned starting cut for xlm-roberta-large.
+# Replace it with the value chosen by scripts/evaluate_dev.py on labeled
+# development usages. A cut published for a Word-in-Context model is a
+# different geometry and should not be copied here.
+
+model_name: xlm-roberta-large
+model_revision: null
+layer: last
+pooling: mean
+max_length: 256
+batch_size: 8
+device: auto
+
+centering: true
+linkage: average
+distance_threshold: 0.5
+max_clusters: 10
+min_cluster_size: 2
+
+second_sense:
+  enabled: false
+  min_cosine: 0.55
+  max_margin: 0.05
+
+default_language: null
+submission_header: true
+skip_unaligned: false

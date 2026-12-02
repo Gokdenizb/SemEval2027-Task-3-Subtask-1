@@ -1,0 +1,4 @@
+{"usage_id": "en_mouse_1", "language": "en", "target": "mouse", "sentence": "The mouse ran across the floor.", "year": 1891, "char_start": 4, "char_end": 9, "gold_senses": ["animal"]}
+{"usage_id": "en_mouse_2", "language": "en", "target": "mouse", "sentence": "The laboratory mouse slept in its cage.", "year": 1954, "char_start": 15, "char_end": 20, "gold_senses": ["animal"]}
+{"usage_id": "en_mouse_3", "language": "en", "target": "mouse", "sentence": "Click the mouse button to continue.", "year": 1998, "char_start": 10, "char_end": 15, "gold_senses": ["device"]}
+{"usage_id": "en_mouse_4", "language": "en", "target": "mouse", "sentence": "The mouse was on the kitchen table.", "year": 2004, "char_start": 4, "char_end": 9, "gold_senses": ["animal", "device"]}
