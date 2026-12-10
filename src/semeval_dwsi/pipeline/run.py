@@ -16,10 +16,21 @@ from pathlib import Path
 import numpy as np
 
 from semeval_dwsi.clustering.word import induce_word
-from semeval_dwsi.config import ClusteringSettings, EncoderSettings, ProjectConfig
+from semeval_dwsi.config import (
+    ClusteringSettings,
+    DynamicsSettings,
+    EncoderSettings,
+    ProjectConfig,
+)
 from semeval_dwsi.data.load import attach_gold, load_usages
 from semeval_dwsi.data.schema import Assignment, Usage
 from semeval_dwsi.data.targets import TargetSpanError, resolve_span
+from semeval_dwsi.dynamics.change import (
+    WordChange,
+    compute_gold_changes,
+    compute_word_changes,
+)
+from semeval_dwsi.dynamics.periods import assign_periods
 from semeval_dwsi.embeddings.cache import align_vectors, load_cache
 from semeval_dwsi.metrics.bcubed import (
     LabeledWord,
@@ -27,16 +38,18 @@ from semeval_dwsi.metrics.bcubed import (
     score_words,
     selection_score,
 )
+from semeval_dwsi.metrics.dynamics import DynamicsScoreReport, score_dynamics
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class ThresholdResult:
-    """BCubed report for one distance threshold."""
+    """BCubed report (Track 1a) and optional Spearman report (Track 1b) for one cut."""
 
     threshold: float
     report: ScoreReport
+    dynamics_report: DynamicsScoreReport | None = None
 
 
 def prepare_usages(
@@ -268,6 +281,8 @@ def grid_search(
     vectors: np.ndarray,
     clustering: ClusteringSettings,
     thresholds: Sequence[float],
+    dynamics_settings: DynamicsSettings | None = None,
+    gold_changes: Sequence[WordChange] | None = None,
 ) -> list[ThresholdResult]:
     """
     Score several distance thresholds on the same vectors.
@@ -277,18 +292,44 @@ def grid_search(
         vectors: Embeddings parallel to usages.
         clustering: Settings copied for each threshold.
         thresholds: Cosine-distance cuts to try.
+        dynamics_settings: Optional Subtask 1b settings. When provided,
+            each threshold also receives a Spearman dynamics_report.
+        gold_changes: Optional precomputed gold change scores. When omitted
+            and dynamics_settings is set, gold change scores are derived
+            from Usage.gold_senses using the same period bins.
 
     Outputs:
         One ThresholdResult per cut, in the given order.
     """
+    periods = (
+        assign_periods(usages, dynamics_settings)
+        if dynamics_settings is not None
+        else None
+    )
+    resolved_gold = (
+        list(gold_changes)
+        if gold_changes is not None
+        else (
+            compute_gold_changes(usages, dynamics_settings, language_periods=periods)
+            if dynamics_settings is not None
+            else None
+        )
+    )
     results = []
     for threshold in thresholds:
         tuned = clustering.with_threshold(float(threshold))
         assignments = induce_assignments(usages, vectors, tuned)
+        dyn_report: DynamicsScoreReport | None = None
+        if dynamics_settings is not None and resolved_gold is not None:
+            predicted_changes = compute_word_changes(
+                usages, assignments, dynamics_settings, language_periods=periods
+            )
+            dyn_report = score_dynamics(resolved_gold, predicted_changes)
         results.append(
             ThresholdResult(
                 threshold=float(threshold),
                 report=score_assignments(usages, assignments),
+                dynamics_report=dyn_report,
             )
         )
     return results
@@ -370,3 +411,91 @@ def run_prediction(config: ProjectConfig, usages: Sequence[Usage], vectors: np.n
         Assignments in usage order.
     """
     return induce_assignments(usages, vectors, config.clustering)
+
+
+def assignments_from_submission(
+    usages: Sequence[Usage],
+    rows: Sequence[tuple[str, tuple[str, ...]]],
+) -> list[Assignment]:
+    """
+    Join Subtask 1a submission rows onto loaded usages.
+
+    Inputs:
+        usages: Loaded Usage records providing language and target.
+        rows: Pairs of (usage_id, senses) returned by read_submission.
+
+    Outputs:
+        One Assignment per usage, in usage order.
+
+    Raises:
+        ValueError: Duplicate ids in rows or missing usage ids.
+    """
+    by_id: dict[str, tuple[str, ...]] = {}
+    for usage_id, senses in rows:
+        if usage_id in by_id:
+            raise ValueError(f"Duplicate usage_id in assignments file: {usage_id}.")
+        by_id[usage_id] = senses
+    missing = [usage.usage_id for usage in usages if usage.usage_id not in by_id]
+    if missing:
+        preview = ", ".join(missing[:5])
+        raise ValueError(
+            f"Assignments file is missing {len(missing)} usages, including {preview}."
+        )
+    return [
+        Assignment(
+            usage_id=usage.usage_id,
+            language=usage.language,
+            target=usage.target,
+            senses=by_id[usage.usage_id],
+        )
+        for usage in usages
+    ]
+
+
+def predict_dynamics(
+    config: ProjectConfig,
+    usages: Sequence[Usage],
+    assignments: Sequence[Assignment],
+) -> list[WordChange]:
+    """
+    Compute Subtask 1b word change scores from usages and Track 1a assignments.
+
+    Inputs:
+        config: Provides the dynamics settings.
+        usages: Usage records with years (or grouping labels).
+        assignments: Sense assignments covering usages.
+
+    Outputs:
+        WordChange records in first-seen word order.
+    """
+    return compute_word_changes(usages, assignments, config.dynamics)
+
+
+def evaluate_dynamics(
+    config: ProjectConfig,
+    usages: Sequence[Usage],
+    assignments: Sequence[Assignment],
+    gold_changes: Sequence[WordChange] | None = None,
+) -> DynamicsScoreReport:
+    """
+    Evaluate Subtask 1b predictions against gold senses or gold change scores.
+
+    Inputs:
+        config: Provides the dynamics settings.
+        usages: Usage records (with gold_senses when gold_changes is None).
+        assignments: Predicted Track 1a sense assignments.
+        gold_changes: Optional precomputed gold WordChange records.
+
+    Outputs:
+        DynamicsScoreReport with per-language Spearman correlations.
+    """
+    periods = assign_periods(usages, config.dynamics)
+    resolved_gold = (
+        list(gold_changes)
+        if gold_changes is not None
+        else compute_gold_changes(usages, config.dynamics, language_periods=periods)
+    )
+    predicted = compute_word_changes(
+        usages, assignments, config.dynamics, language_periods=periods
+    )
+    return score_dynamics(resolved_gold, predicted)

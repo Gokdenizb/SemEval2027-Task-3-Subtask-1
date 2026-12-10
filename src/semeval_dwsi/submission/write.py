@@ -1,9 +1,11 @@
 """
-Write the Subtask 1a submission table.
+Write Subtask 1a and Subtask 1b submission tables.
 
-The official column header has not been published. This writer emits a
-tab-separated file with usage_id and a comma-separated sense list. The
-header row can be turned off in the config when the scorer rejects it.
+The official column headers have not been published. Track 1a emits a
+tab-separated file with usage_id and a comma-separated sense list.
+Track 1b emits a tab-separated file with language, target, and
+change_score (and optionally per-period JSD values). The header row can
+be turned off in the config when the scorer rejects it.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from semeval_dwsi.data.schema import Assignment
+from semeval_dwsi.dynamics.change import WordChange, rank_changes_by_language
 
 
 def write_submission(
@@ -117,3 +120,98 @@ def _reject_unsafe_sense_id(assignment: Assignment) -> None:
     for sense in assignment.senses:
         if not sense or any(character in sense for character in ",\t\n\r"):
             raise ValueError(f"{assignment.usage_id} has an unsafe sense id {sense!r}.")
+
+
+def write_dynamics_submission(
+    path: Path | str,
+    changes: Sequence[WordChange],
+    header: bool,
+    *,
+    include_period_jsds: bool = False,
+) -> None:
+    """
+    Write Subtask 1b word-level semantic change scores, ranked per language.
+
+    Inputs:
+        path: Destination TSV. Parent directories are created.
+        changes: WordChange records covering one or more languages.
+        header: When true, writes the TSV column header row.
+        include_period_jsds: When true, appends a fourth column containing
+            the comma-separated consecutive-period JSD sequence ("na" for
+            skipped pairs).
+
+    Outputs:
+        None. Words are grouped by language (alphabetical) and ordered from
+        highest to lowest change_score within each language.
+    """
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    ranked = rank_changes_by_language(changes)
+    with destination.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        if header:
+            columns = ["language", "target", "change_score"]
+            if include_period_jsds:
+                columns.append("period_jsds")
+            writer.writerow(columns)
+        for language, items in ranked.items():
+            for entry in items:
+                row = [language, entry.target, f"{entry.change_score:.6f}"]
+                if include_period_jsds:
+                    jsd_text = ",".join(
+                        "na" if value is None else f"{value:.6f}"
+                        for value in entry.period_jsds
+                    )
+                    row.append(jsd_text)
+                writer.writerow(row)
+
+
+def read_dynamics_submission(
+    path: Path | str, header: bool
+) -> list[tuple[str, str, float]]:
+    """
+    Read a Subtask 1b TSV written by write_dynamics_submission.
+
+    Inputs:
+        path: TSV path.
+        header: When true, the first row is skipped as a header.
+
+    Outputs:
+        List of (language, target, change_score) tuples in file order.
+    """
+    rows: list[tuple[str, str, float]] = []
+    with Path(path).open(encoding="utf-8", newline="") as handle:
+        reader = csv.reader(handle, delimiter="\t")
+        for line_number, row in enumerate(reader, start=1):
+            if header and line_number == 1:
+                continue
+            if not row or all(not cell.strip() for cell in row):
+                continue
+            if len(row) < 3:
+                raise ValueError(
+                    f"{path}:{line_number}: expected at least three columns."
+                )
+            rows.append((row[0], row[1], float(row[2])))
+    return rows
+
+
+def format_dynamics_summary(changes: Sequence[WordChange]) -> str:
+    """
+    Summarize ranked Subtask 1b change scores per language.
+
+    Inputs:
+        changes: WordChange records.
+
+    Outputs:
+        Multiline tab-separated summary ordered by language and descending
+        change_score.
+    """
+    ranked = rank_changes_by_language(changes)
+    lines = ["language\trank\ttarget\tchange_score\tusages\tsenses\tactive_periods"]
+    for language, items in ranked.items():
+        for rank, entry in enumerate(items, start=1):
+            lines.append(
+                f"{language}\t{rank}\t{entry.target}\t{entry.change_score:.6f}\t"
+                f"{entry.n_usages}\t{entry.n_senses}\t{entry.n_active_periods}"
+            )
+    return "\n".join(lines)

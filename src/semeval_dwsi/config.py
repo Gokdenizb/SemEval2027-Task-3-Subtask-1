@@ -1,8 +1,9 @@
 """
-Load and validate the Subtask 1a experiment configuration.
+Load and validate the Subtask 1 experiment configuration.
 
-The encoder, the clustering cut, and the submission layout are decided
-here. Every other module receives a ProjectConfig and does not read YAML.
+The encoder, the clustering cut, the Track 1b dynamics settings, and the
+submission layout are decided here. Every other module receives a
+ProjectConfig and does not read YAML.
 """
 
 from __future__ import annotations
@@ -87,14 +88,36 @@ class ClusteringSettings:
 
 
 @dataclass(frozen=True)
+class DynamicsSettings:
+    """
+    How per-usage sense assignments become Subtask 1b change scores.
+
+    Usages are grouped into ordered time periods, per-period sense
+    distributions are smoothed and normalized, and consecutive-period
+    Jensen-Shannon divergences are aggregated into one score per word.
+    """
+
+    n_periods: int = 10
+    period_mode: str = "auto"
+    period_boundaries: tuple[int, ...] | None = None
+    smoothing_alpha: float = 0.5
+    jsd_base: float = 2.0
+    jsd_squared: bool = True
+    aggregation: str = "mean"
+    empty_period_policy: str = "skip"
+    multi_sense_weighting: str = "fractional"
+
+
+@dataclass(frozen=True)
 class ProjectConfig:
-    """The decisions that define one Subtask 1a run."""
+    """The decisions that define one Subtask 1 run."""
 
     encoder: EncoderSettings
     clustering: ClusteringSettings
     default_language: str | None
     submission_header: bool
     skip_unaligned: bool
+    dynamics: DynamicsSettings = DynamicsSettings()
 
 
 _TOP_LEVEL_KEYS = {
@@ -111,12 +134,25 @@ _TOP_LEVEL_KEYS = {
     "max_clusters",
     "min_cluster_size",
     "second_sense",
+    "dynamics",
     "default_language",
     "submission_header",
     "skip_unaligned",
 }
 
 _SECOND_SENSE_KEYS = {"enabled", "min_cosine", "max_margin"}
+
+_DYNAMICS_KEYS = {
+    "n_periods",
+    "period_mode",
+    "period_boundaries",
+    "smoothing_alpha",
+    "jsd_base",
+    "jsd_squared",
+    "aggregation",
+    "empty_period_policy",
+    "multi_sense_weighting",
+}
 
 
 def load_config(path: Path | str) -> ProjectConfig:
@@ -162,6 +198,7 @@ def project_config_from_mapping(raw: dict) -> ProjectConfig:
     if unknown:
         raise ConfigError(f"Unknown config keys: {', '.join(unknown)}.")
     second_sense = _second_sense(raw.get("second_sense", {}))
+    dynamics = _dynamics(raw.get("dynamics", {}))
     encoder = EncoderSettings(
         model_name=_text(raw, "model_name", "xlm-roberta-large"),
         model_revision=_optional_text(raw.get("model_revision")),
@@ -189,6 +226,7 @@ def project_config_from_mapping(raw: dict) -> ProjectConfig:
         default_language=_optional_text(raw.get("default_language")),
         submission_header=_bool(raw, "submission_header", True),
         skip_unaligned=_bool(raw, "skip_unaligned", False),
+        dynamics=dynamics,
     )
 
 
@@ -225,6 +263,79 @@ def _second_sense(raw: object) -> dict[str, float | bool]:
         "min_cosine": min_cosine,
         "max_margin": max_margin,
     }
+
+
+def _dynamics(raw: object) -> DynamicsSettings:
+    """
+    Validate the optional Subtask 1b dynamics block.
+
+    Inputs:
+        raw: The dynamics mapping, or None/empty when the block is absent.
+
+    Outputs:
+        A validated DynamicsSettings with small additive smoothing enabled
+        by default.
+    """
+    if raw in (None, {}):
+        return DynamicsSettings()
+    if not isinstance(raw, dict):
+        raise ConfigError("dynamics must be a mapping.")
+    unknown = sorted(set(raw) - _DYNAMICS_KEYS)
+    if unknown:
+        raise ConfigError(f"Unknown dynamics keys: {', '.join(unknown)}.")
+    n_periods = _int_in_range(raw, "n_periods", 10, low=2, high=100)
+    period_mode = _choice(
+        raw, "period_mode", "auto", {"auto", "grouping", "year_bins"}
+    )
+    boundaries = _period_boundaries(raw.get("period_boundaries"))
+    smoothing_alpha = _float_in_range(
+        raw, "smoothing_alpha", 0.5, low=0.0, high=100.0
+    )
+    jsd_base = _float_in_range(raw, "jsd_base", 2.0, low=1.000001, high=100.0)
+    jsd_squared = _bool(raw, "jsd_squared", True)
+    aggregation = _choice(raw, "aggregation", "mean", {"mean", "sum", "max"})
+    empty_period_policy = _choice(
+        raw, "empty_period_policy", "skip", {"skip", "uniform"}
+    )
+    multi_sense_weighting = _choice(
+        raw, "multi_sense_weighting", "fractional", {"fractional", "unit"}
+    )
+    return DynamicsSettings(
+        n_periods=n_periods,
+        period_mode=period_mode,
+        period_boundaries=boundaries,
+        smoothing_alpha=smoothing_alpha,
+        jsd_base=jsd_base,
+        jsd_squared=jsd_squared,
+        aggregation=aggregation,
+        empty_period_policy=empty_period_policy,
+        multi_sense_weighting=multi_sense_weighting,
+    )
+
+
+def _period_boundaries(value: object) -> tuple[int, ...] | None:
+    """
+    Validate optional interior year cutoffs for period binning.
+
+    Inputs:
+        value: None, or a strictly increasing sequence of integer years.
+            K cutoffs split years into K + 1 periods via bisect_right.
+
+    Outputs:
+        Tuple of integer years, or None when absent.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ConfigError("dynamics.period_boundaries must be a non-empty list of integers.")
+    parsed: list[int] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise ConfigError("dynamics.period_boundaries entries must be integers.")
+        parsed.append(item)
+    if any(left >= right for left, right in zip(parsed, parsed[1:])):
+        raise ConfigError("dynamics.period_boundaries must be strictly increasing.")
+    return tuple(parsed)
 
 
 def _layer(value: object) -> str | int:

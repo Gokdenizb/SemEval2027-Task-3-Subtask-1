@@ -1,0 +1,38 @@
+# Subtask 1a + Subtask 1b (Sense Dynamics) configuration.
+# distance_threshold is an untuned starting cut for xlm-roberta-large.
+# Replace it with the value chosen by scripts/evaluate_dev.py on labeled
+# development usages.
+
+model_name: xlm-roberta-large
+model_revision: null
+layer: last
+pooling: mean
+max_length: 256
+batch_size: 8
+device: auto
+
+centering: true
+linkage: average
+distance_threshold: 0.5
+max_clusters: 10
+min_cluster_size: 2
+
+second_sense:
+  enabled: false
+  min_cosine: 0.55
+  max_margin: 0.05
+
+dynamics:
+  n_periods: 10
+  period_mode: auto
+  period_boundaries: null
+  smoothing_alpha: 0.5
+  jsd_base: 2.0
+  jsd_squared: true
+  aggregation: mean
+  empty_period_policy: skip
+  multi_sense_weighting: fractional
+
+default_language: null
+submission_header: true
+skip_unaligned: false
