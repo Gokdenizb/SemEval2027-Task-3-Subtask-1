@@ -145,3 +145,163 @@ def _nearest_label(vector: np.ndarray, centroids: dict[int, np.ndarray]) -> int:
         sorted(centroids),
         key=lambda label: 1.0 - cosine_similarity(vector, centroids[label]),
     )
+
+
+def correlation_clustering(
+    distance_matrix: np.ndarray,
+    threshold: float,
+    max_clusters: int,
+    *,
+    max_iters: int = 30,
+) -> np.ndarray:
+    """
+    Signed-graph correlation clustering (standard DWUG WSI objective).
+
+    Pairs closer than threshold carry positive edge weight (attract into
+    one sense); pairs farther than threshold carry negative weight (repel).
+    Greedy node-reassignment and cluster-merge passes maximize the sum of
+    within-cluster signed weights.
+
+    Inputs:
+        distance_matrix: Square symmetric cosine distances, shape (n, n).
+        threshold: Cosine distance cut where signed edge weight is zero.
+        max_clusters: Maximum number of clusters allowed.
+        max_iters: Maximum local-search sweeps.
+
+    Outputs:
+        Integer cluster labels of shape (n,).
+    """
+    n = distance_matrix.shape[0]
+    if n < 2 or max_clusters <= 1:
+        return np.ones(n, dtype=int)
+    weights = threshold - np.asarray(distance_matrix, dtype=np.float64)
+    np.fill_diagonal(weights, 0.0)
+    # Warm-start from average-linkage at the same threshold, then optimize.
+    linked = build_linkage(distance_matrix, "average")
+    labels = labels_from_linkage(linked, threshold, max_clusters)
+    return _optimize_signed_graph(weights, labels, max_clusters, max_iters=max_iters)
+
+
+def knn_modularity_clustering(
+    distance_matrix: np.ndarray,
+    k: int,
+    threshold: float,
+    max_clusters: int,
+    *,
+    max_iters: int = 30,
+) -> np.ndarray:
+    """
+    Symmetric k-NN cosine similarity graph with modularity maximization.
+
+    Builds a sparse affinity graph keeping each node's k nearest neighbors
+    within distance threshold, then maximizes Newman-Girvan modularity
+    via deterministic greedy node moves and community merges.
+
+    Inputs:
+        distance_matrix: Square symmetric cosine distances, shape (n, n).
+        k: Number of nearest neighbors per usage.
+        threshold: Maximum cosine distance allowed for a graph edge.
+        max_clusters: Maximum number of communities returned.
+        max_iters: Maximum local-search sweeps.
+
+    Outputs:
+        Integer cluster labels of shape (n,).
+    """
+    n = distance_matrix.shape[0]
+    if n < 2 or max_clusters <= 1:
+        return np.ones(n, dtype=int)
+    dist = np.asarray(distance_matrix, dtype=np.float64)
+    k_eff = min(max(1, k), n - 1)
+    adj = np.zeros((n, n), dtype=np.float64)
+    for i in range(n):
+        row = dist[i].copy()
+        row[i] = np.inf
+        neighbors = np.argsort(row)[:k_eff]
+        for j in neighbors:
+            if row[j] <= threshold:
+                sim = max(0.0, 1.0 - float(row[j]))
+                if sim > 0.0:
+                    adj[i, j] = sim
+                    adj[j, i] = sim
+    total_weight = float(adj.sum())
+    if total_weight <= 1e-12:
+        return np.ones(n, dtype=int)
+    degrees = adj.sum(axis=1)
+    modularity_matrix = adj - np.outer(degrees, degrees) / total_weight
+    np.fill_diagonal(modularity_matrix, 0.0)
+    # Start each node in its own community (deterministic Louvain phase 1).
+    labels = np.arange(1, n + 1, dtype=int)
+    return _optimize_signed_graph(
+        modularity_matrix, labels, max_clusters, max_iters=max_iters
+    )
+
+
+def _optimize_signed_graph(
+    weights: np.ndarray,
+    initial_labels: np.ndarray,
+    max_clusters: int,
+    *,
+    max_iters: int = 30,
+) -> np.ndarray:
+    """
+    Maximize sum_{c} sum_{i<j in c} weights[i, j] via vectorized greedy moves
+    and community merges.
+    """
+    n = weights.shape[0]
+    # Compact labels to 0..C-1 for fast np.bincount indexing.
+    _, labels = np.unique(np.asarray(initial_labels, dtype=int), return_inverse=True)
+
+    for _ in range(max_iters):
+        moved = False
+        n_clusters = int(labels.max()) + 1
+        # Node-level greedy best-move pass using O(n) bincount per node.
+        for i in range(n):
+            current = int(labels[i])
+            gains = np.bincount(labels, weights=weights[i], minlength=n_clusters)
+            current_gain = float(gains[current])
+            best_label = int(np.argmax(gains))
+            best_gain = float(gains[best_label])
+            if best_gain < -1e-12 and n_clusters < max_clusters:
+                best_label = n_clusters
+                n_clusters += 1
+                best_gain = 0.0
+            if best_label != current and best_gain > current_gain + 1e-12:
+                labels[i] = best_label
+                moved = True
+
+        # Re-compact cluster IDs after node moves.
+        _, labels = np.unique(labels, return_inverse=True)
+
+        # Cluster-level greedy merge pass using vectorized cross-weight matrix.
+        while True:
+            n_clusters = int(labels.max()) + 1
+            if n_clusters <= 1:
+                break
+            indicator = np.zeros((n, n_clusters), dtype=np.float64)
+            indicator[np.arange(n), labels] = 1.0
+            cross = indicator.T @ weights @ indicator
+            np.fill_diagonal(cross, -np.inf)
+            flat_best = int(np.argmax(cross))
+            ca, cb = divmod(flat_best, n_clusters)
+            if cross[ca, cb] <= 1e-12:
+                break
+            labels[labels == cb] = ca
+            _, labels = np.unique(labels, return_inverse=True)
+            moved = True
+
+        if not moved:
+            break
+
+    # Enforce max_clusters by merging the pair with highest cross-weight.
+    while int(labels.max()) + 1 > max_clusters:
+        n_clusters = int(labels.max()) + 1
+        indicator = np.zeros((n, n_clusters), dtype=np.float64)
+        indicator[np.arange(n), labels] = 1.0
+        cross = indicator.T @ weights @ indicator
+        np.fill_diagonal(cross, -np.inf)
+        flat_best = int(np.argmax(cross))
+        ca, cb = divmod(flat_best, n_clusters)
+        labels[labels == cb] = ca
+        _, labels = np.unique(labels, return_inverse=True)
+
+    return relabel_by_size(labels + 1)

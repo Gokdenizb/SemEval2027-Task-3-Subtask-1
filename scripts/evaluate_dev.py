@@ -69,6 +69,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Cosine-distance cuts. Omit to derive cuts from pairwise distances.",
     )
+    parser.add_argument(
+        "--select-by",
+        choices=("joint", "f1", "spearman"),
+        default="joint",
+        help="Objective used to pick the best threshold (default: joint = 0.5*F1 + 0.5*rho).",
+    )
     parser.add_argument("--details", action="store_true", help="Print the per-word table for the best cut.")
     args = parser.parse_args(argv)
     try:
@@ -107,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
             dynamics_settings=config.dynamics,
             gold_changes=gold_changes,
         )
-        chosen = best_threshold(results)
+        chosen = best_threshold(results, select_by=args.select_by)
     except (
         ConfigError,
         UsageFileError,
@@ -128,9 +134,14 @@ def main(argv: list[str] | None = None) -> int:
             f"{language}={value:.4f}" for language, value in result.report.per_language.items()
         )
         print(f"{result.threshold:.6f}\t{score:.4f}\t{rho_text}\t{languages}")
+    chosen_rho = (
+        f"{dynamics_selection_score(chosen.dynamics_report):.4f}"
+        if (chosen.dynamics_report and chosen.dynamics_report.per_language)
+        else "na"
+    )
     print(
-        f"Best distance_threshold={chosen.threshold:.6f} "
-        f"with selection F1 {selection_score(chosen.report):.4f}."
+        f"Best distance_threshold={chosen.threshold:.6f} (select_by={args.select_by}) "
+        f"with BCubed F1={selection_score(chosen.report):.4f}, Spearman rho={chosen_rho}."
     )
     print("Copy that value into distance_threshold. This selection used the labeled usages only.")
     if args.details:

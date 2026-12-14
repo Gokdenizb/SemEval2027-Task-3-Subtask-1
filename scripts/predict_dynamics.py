@@ -33,6 +33,7 @@ from semeval_dwsi.submission.write import (
     format_dynamics_summary,
     read_submission,
     write_dynamics_submission,
+    write_official_subtask1_zip,
     write_submission,
 )
 
@@ -88,6 +89,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Also write the induced Subtask 1a assignments TSV.",
     )
     parser.add_argument(
+        "--official-zip",
+        default=None,
+        type=Path,
+        help="Write an official Codabench submission ZIP (<LANG>_subtask1.jsonl at root).",
+    )
+    parser.add_argument(
         "--include-period-jsds",
         action="store_true",
         help="Include per-period consecutive JSD values as a fourth column.",
@@ -134,6 +141,9 @@ def main(argv: list[str] | None = None) -> int:
             header=config.submission_header,
             include_period_jsds=args.include_period_jsds,
         )
+        if args.official_zip is not None:
+            members = write_official_subtask1_zip(args.official_zip, assignments)
+            print(f"Wrote official Codabench ZIP {args.official_zip} ({', '.join(members)}).")
     except (
         ConfigError,
         UsageFileError,

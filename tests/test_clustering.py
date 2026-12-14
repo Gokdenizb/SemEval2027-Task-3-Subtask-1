@@ -106,3 +106,25 @@ def test_boundary_usage_can_receive_a_second_sense() -> None:
     assert assigned[-1][0] == "1"
     assert "2" in assigned[-1]
     assert assigned[0] == ("1",)
+
+
+def test_correlation_and_knn_modularity_separate_two_senses() -> None:
+    """Graph clustering methods recover clean orthogonal sense groups."""
+    first = np.tile(np.array([1.0, 0.0, 0.0]), (5, 1))
+    second = np.tile(np.array([0.0, 1.0, 0.0]), (5, 1))
+    vectors = np.vstack([first, second])
+
+    for method in ("correlation", "knn_modularity"):
+        senses = induce_word(
+            vectors,
+            _settings(
+                cluster_method=method,
+                centering=False,
+                distance_threshold=0.5,
+                knn_k=4,
+            ),
+        )
+        labels = [sense[0] for sense in senses]
+        assert len(set(labels[:5])) == 1
+        assert len(set(labels[5:])) == 1
+        assert labels[0] != labels[5]

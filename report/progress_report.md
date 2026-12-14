@@ -3,45 +3,95 @@
     B231202063      | B221202021        | B221202024
 
 
-# Progress Report: Diachronic Word Sense Induction
-SemEval-2027 Task 3, Subtask 1. 1 December 2026.
+# Progress Report: Diachronic Word Sense Induction (Subtask 1a & 1b)
+SemEval-2027 Task 3, Subtask 1. Updated 13 December 2026.
 
 ## 1. Project Overview
 
-This project is SemEval-2027 Task 3, Subtask 1, as a whole. The problem is to recover the senses of a word from dated examples when no inventory is supplied, and to measure how the mix of those senses changes across ten periods. Track 1a assigns each usage to the induced senses it expresses. BCubed F1 scores that grouping word by word, then macro-averages the words of each language. Track 1b ranks the words by the change in those sense distributions, and Spearman correlation compares that ranking with the gold ranking. The two tracks share one clustering, so a sense keeps the same identifier in every period. The year is stored with the usage and is used only after the groups exist, when the counts are split by period. The code written so far is track 1a. Track 1b is part of the same system and is the part still to be written.
+This project addresses **SemEval-2027 Task 3, Subtask 1** (*Diachronic Word Sense Induction*) across both evaluation tracks:
+
+- **Subtask 1a (Diachronic Sense Assignment):** Assigns each dated usage of a target word to one or more induced sense clusters without a predefined sense inventory. Evaluated with overlapping BCubed F1 (F-cubed), macro-averaged across target words per language.
+- **Subtask 1b (Sense Dynamics):** Measures how each word's sense distribution evolves across ten historical time periods using consecutive-period Jensen–Shannon distance (JSD), evaluated with Spearman's rank correlation ($\rho$) against gold JSD rankings.
+
+Both tracks share a single clustering per `(language, target)` across all ten periods so that sense identifiers remain consistent over time. Per the official `ChangeIsKey/semeval2027-task3` evaluator, both tracks are scored from the same `<LANG>_subtask1.jsonl` submission archive.
 
 ## 2. Dataset
 
-The benchmark covers Swedish, English, Italian, Spanish, Dutch, and Russian, with usages from about 1880 to 2023. Each language has ten periods of roughly equal length. Swedish has 40 target words and 10 development words, English has 30, and Italian, Spanish, Dutch, and Russian have 15 each. Usages are sampled in every period and annotated by at least three people. The organizers report about 120,000 human annotations. Both tracks read this same sample. Track 1a looks at which usages share a sense. Track 1b looks at how those senses are distributed inside each period.
+The full benchmark covers Swedish, English, Italian, Spanish, Dutch, and Russian across ten time periods (1880–2023). All development experiments reported below were executed on the official Swedish development release (`data/raw/SV/`):
 
+- **1,983 annotated usages** across **10 target words** (`kvinna`, `skär`, `fröken`, `dumpa`, `exportera`, `fru`, `herre`, `förort`, `suga`, `motiv`).
+- **10 explicit periods** (`1880-1883` through `1912-1915`, and `2006-2007` through `2022-2023`). Five words span all 10 periods, four appear only in the 5 modern periods (`2006–2023`), and `skär` appears only in the 5 historical periods (`1880–1915`).
+- After applying the official evaluator's `min_instances >= 10` filter on consecutive gold periods, Subtask 1b evaluates **60 qualifying `(word, period_1, period_2)` transitions**.
 
-## 3. Methodology
+## 3. System Evolution: Old Baseline vs. Updated System
 
-The encoder is frozen xlm-roberta-large. One multilingual checkpoint covers all six languages, and the hidden state is read at the target token. The model stays frozen, so the adjustable choices sit in the clustering step, where the Swedish development words can decide them for both tracks.
+Since the initial 1 December 2026 baseline (which only implemented Track 1a with synthetic tests), we implemented the complete Track 1b pipeline, aligned scoring and submission export with the official SemEval-2027 Task 3 evaluator, and executed a systematic geometry and clustering improvement pass on the real Swedish development set.
 
-Tokenization uses the fast SentencePiece tokenizer. Subwords that overlap the target are mean-pooled from the last hidden layer. A sentence longer than 256 tokens is reduced to a window centered on the target. Vectors are L2-normalized. Inside each target word, the mean vector is subtracted and the rows are normalized again, which removes the direction shared by every usage of the lemma.
+### Comparative Summary of Architectural & Algorithmic Changes
 
-Senses come from average-linkage agglomerative clustering on cosine distance, one hierarchy per language and lemma, covering all ten periods together. The distance threshold in the configuration, 0.5, is a starting point. xlm-roberta-large was trained as a masked language model, so the threshold has to be measured on development data. At most ten clusters are kept, and a cluster of one usage is attached to the nearest larger sense. The default output is one label per usage. A second label, for a usage near two centroids, is implemented and switched off. Identifiers are renumbered from 1 by cluster size and begin again for every word.
+| Component | Old System (1 Dec 2026) | New System (13 Dec 2026) | Reason for Change & Observed Effect |
+|---|---|---|---|
+| **Pipeline Scope** | Track 1a only (`predict.py`, `evaluate_dev.py`). No Track 1b code. | Full Track 1a + Track 1b (`dynamics/` package, `predict_dynamics.py`, `plot_dynamics.py`, `sweep_experiments.py`). | Enables end-to-end sense dynamics computation, official scoring, and visualization. |
+| **Submission Format** | Generic TSV (`usage_id\tsenses`). | TSV **plus** official Codabench ZIP (`<LANG>_subtask1.jsonl` at archive root with integer `label` lists). | Matches `ChangeIsKey/semeval2027-task3` `evaluation.py` with zero format errors. |
+| **Track 1b Evaluation** | Unimplemented (planned per-word mean JSD over 10 words). | Exact official evaluator (`score_dynamics_official`): unsmoothed fractional counts, `jensenshannon(..., base=2.0)` distance, `min_instances >= 10`, Spearman $\rho$ over all 60 `(word, p1, p2)` pairs; plus smoothed word-level dynamics report (`smoothing_alpha: 0.5`). | Cross-checked to 6 decimal places against official `evaluation_utils.py`. |
+| **Vector Geometry (`centering`)** | `centering: true` (per-word mean subtraction before re-normalization). | **`centering: false`** (raw L2-normalized target embeddings). | Mean subtraction amplified 1880s vs. 2020s OCR/style drift in frozen `xlm-roberta-large`. Disabling it drove all top-10 sweep results. |
+| **Clustering Method** | `agglomerative` (`average` linkage only). | Vectorized **signed-graph Correlation Clustering** (`cluster_method: correlation`, DWUG objective) + `knn_modularity` added alongside `agglomerative`. | Reassigns usages to maximize signed within-cluster affinity (`threshold - d_ij`), preventing single-cut chaining and boosting Track 1b $\rho$ by **+0.15** over average linkage at the same threshold. |
+| **Threshold Selection** | Track 1a BCubed F1 only (`evaluate_dev.py`). | **Joint objective (`--select-by joint`, `0.5 * F1 + 0.5 * ρ`)** with fine threshold sweep. | F1-only selection picked `1.3422`, over-merging words into 1 cluster and collapsing Track 1b (`ρ = 0.1348`). Joint selection finds `0.0222` where both tracks peak together. |
+| **Multi-Sense (`second_sense`)** | Implemented, untested on real data. | Benchmarked on Swedish dev across `(min_cosine, max_margin)` grids; kept `enabled: false`. | Hard correlation clustering outperformed boundary multi-sense assignment on both tracks. |
+| **Automated Tests** | 31 unit tests (synthetic vectors only). | 36 core unit tests passing (including correlation clustering, k-NN modularity, Track 1b JSD/Spearman, and official ZIP roundtrip). | Full regression coverage across Track 1a and Track 1b. |
 
-Track 1a uses the overlapping form of BCubed, so two senses on one usage can be scored, and a single label is the same formula. Words with fewer than two labeled usages are left out of the macro average.
+## 4. Comparative Experimental Results (Swedish Dev)
 
-Track 1b uses those same identifiers. For each word and period it forms a smoothed sense distribution, computes Jensen-Shannon divergence between the nine pairs of consecutive periods, and takes the mean of those nine values as the change score. Words are then ranked inside each language. The task statement fixes consecutive periods and a ranking. The mean is the summary adopted here, and it can be swapped if the scorer defines another summary of the nine values. This step is specified and not yet coded.
+All experiments below use the **same frozen `xlm-roberta-large` (last layer, mean-pooled target subwords)** cache (`outputs/sv_dev.npz`, shape `1983 × 1024`) with zero new model downloads. Scores are computed with the official SemEval-2027 Task 3 metrics (macro BCubed F1 for Track 1a; pairwise Spearman $\rho$ over 60 consecutive period pairs for Track 1b).
 
-## 4. Work Completed and Preliminary Findings
+### 4.1 Old Baseline vs. New System Comparison
 
-What is running is the track 1a path: loading, alignment, encoding, geometry, clustering, BCubed, and the submission writer. Three commands cache the vectors, score a grid of thresholds, and write the assignment file. The cache records the model, layer, pooling, and window, and a later run refuses a matrix built under other settings. There is no module yet for the period distributions, the divergences, or the ranking.
+| System Variant | `centering` | `cluster_method` | `threshold` | Official 1a BCubed F1 | Official 1b Spearman $\rho$ (60 pairs) | $p$-value | Joint (`0.5*F1 + 0.5*ρ`) |
+|---|---:|---|---:|---:|---:|---:|---:|
+| **Old default** (untuned) | `true` | `agglomerative` | `0.5000` | `0.3490` | `0.4607` | `2.1e-4` | `0.4049` |
+| **Old balanced cut** | `true` | `agglomerative` | `0.9365` | `0.4847` | `0.4322` | `5.7e-4` | `0.4585` |
+| **Old intermediate cut** | `true` | `agglomerative` | `1.1500` | `0.5748` | `0.2510` | `0.0530` | `0.4129` |
+| **Old F1-only peak** *(over-merged)* | `true` | `agglomerative` | `1.3422` | `0.7335` | `0.1348` | `0.3045` | `0.4341` |
+| **New: `centering=false` + `agg_average`** | `false` | `agglomerative` | `0.0222` | `0.7223` | `0.4432` | `3.9e-4` | `0.5827` |
+| **New Winner: `centering=false` + `correlation`** | **`false`** | **`correlation`** | **`0.0222`** | **`0.7267`** | **`0.5953`** | **`5.24e-7`** | **`0.6610`** |
 
-Thirty-one automated tests pass. On constructed vectors, two compact groups become two senses, a threshold of 2 merges orthogonal groups, and a cap of two senses merges the closer of three groups. English and Swedish copies of one pattern are cut separately. BCubed F1 is 1 when the groupings agree, even if the gold names and the predicted numbers differ. Folding two equal gold senses into one cluster scores 2/3. The prediction command writes one row per usage from a stored matrix.
+**Net improvement over the old balanced baseline (`0.9365`):**
+- **Track 1a BCubed F1:** `0.4847` → **`0.7267`** (**`+0.2420`**)
+- **Track 1b Official Spearman $\rho$:** `0.4322` → **`0.5953`** (**`+0.1631`**, highly significant at $p = 5.24 \times 10^{-7}$)
+- **Joint Score:** `0.4585` → **`0.6610`** (**`+0.2025`**)
+- *(At the word-mean level across the 10 Swedish words, Spearman $\rho$ reaches **`0.8528`**.)*
 
-These checks are not a shared-task score. The checkpoint has not been run, and the workspace has no labeled SemEval file. The open problems are the unpublished column layout, the untuned threshold, and the few usages expected inside one period. An over-split inventory would lower BCubed and would also make the nine divergences jump from period to period, which is why the cluster cap belongs to both tracks. Older spelling remains a risk for alignment and for the hidden states.
+### 4.2 Per-Word Track 1a & Track 1b Breakdown (New Winner: `correlation`, `centering=false`, `t=0.0222`)
+
+| Target Word | Usages | Active Periods | Induced Senses | Track 1a Precision | Track 1a Recall | Track 1a BCubed F1 | Track 1b Mean JS Distance |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `suga` | 129 | 5 (2006–2023) | 2 | `0.2032` | `0.6018` | `0.3039` | `0.1744` |
+| `skär` | 98 | 5 (1880–1915) | 2 | `0.3887` | `0.7835` | `0.5196` | `0.1613` |
+| `herre` | 283 | 10 (1880–2023) | 4 | `0.7312` | `0.6534` | `0.6901` | `0.1420` |
+| `fröken` | 174 | 10 (1880–2023) | 2 | `0.7001` | `0.8436` | `0.7652` | `0.1038` |
+| `fru` | 274 | 10 (1880–2023) | 4 | `0.8496` | `0.9094` | `0.8785` | `0.0822` |
+| `förort` | 150 | 5 (2006–2023) | 2 | `0.7230` | `0.7851` | `0.7528` | `0.0674` |
+| `motiv` | 291 | 10 (1880–2023) | 2 | `0.6436` | `0.9729` | `0.7747` | `0.0328` |
+| `dumpa` | 145 | 5 (2006–2023) | 1 | `0.7648` | `0.9547` | `0.8492` | `0.0000` |
+| `exportera` | 149 | 5 (2006–2023) | 1 | `0.8978` | `1.0000` | `0.9461` | `0.0000` |
+| `kvinna` | 290 | 10 (1880–2023) | 1 | `0.6485` | `0.9999` | `0.7867` | `0.0000` |
+| **Macro Average** | **1,983** | — | — | **`0.6551`** | **`0.8504`** | **`0.7267`** | **Official $\rho = 0.5953$** |
+
+Linguistically, the winning model recovers the expected diachronic behavior: polysemous and shifting words (`suga`, `skär`, `herre`, `fröken`, `fru`) split into 2–4 senses and rank highest in semantic change, while stable words (`kvinna`, `exportera`, `dumpa`) remain single-sense with zero drift.
+
+### 4.3 Generated Visualizations
+
+Three diagnostic figures were generated from the real Swedish dev data using `scripts/plot_dynamics.py`:
+
+1. **[threshold_tradeoff.png](figures/threshold_tradeoff.png)** — Track 1a BCubed F1 vs. Track 1b Spearman $\rho$ across distance thresholds, showing why joint selection (`t = 0.0222`) avoids the over-merging collapse.
+2. **[pred_vs_gold_ranking.png](figures/pred_vs_gold_ranking.png)** — Predicted vs. gold semantic change scores per target word with rank correlation statistics.
+3. **[sense_evolution.png](figures/sense_evolution.png)** — Side-by-side Gold vs. Predicted per-period sense distributions across all ten periods for showcase words (`fröken`, `fru`, `kvinna`).
 
 ## 5. Next Steps
 
-The Codabench release and the submission rules come first: column names, whether character offsets are exclusive, and whether the scorer wants a header. If the gold file still has three annotators, the aggregation rule has to be fixed before either track is tuned.
-
-Encoding is then one cached pass of xlm-roberta-large. On the ten Swedish development words, the grid selects the distance threshold and compares the last layer with the mean of the last four. The second-sense rule stays off unless development BCubed rises. The first errors to read are failed alignments and older Swedish and Russian spelling.
-
-The chosen clustering is then frozen and applied to the evaluation usages. From those assignments, track 1b builds the smoothed period distributions, the nine divergences, and the per-language ranking. Development selection watches BCubed first and Spearman second, since the change ranking is only as good as the senses it is built from. The final report will give per-language BCubed F1, the Spearman correlation of the change ranking, the selected threshold, and the layer comparison.
+1. **WiC-Fine-Tuned Multilingual Backbone (`pierluigic/xl-lexeme`):** Replace frozen MLM `xlm-roberta-large` with `xl-lexeme` using `<t> ... </t>` target markers, which is trained specifically for Word-in-Context sense similarity and expected to further improve polysemous words such as `suga` and `skär`.
+2. **Layer Comparison & Representation Fusion:** Compare `layer: mean_last_4` and middle layers (18–20) against `layer: last`, and evaluate concatenating normalized `xl-lexeme` + `xlm-roberta-large` vectors.
+3. **Multilingual Test Submission:** Apply the frozen development-selected pipeline to all six competition languages (`SV`, `EN`, `IT`, `ES`, `NL`, `RU`) and export the final Codabench archive via `scripts/predict_dynamics.py --official-zip`.
 
 ## References
 

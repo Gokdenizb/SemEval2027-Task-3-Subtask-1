@@ -11,6 +11,8 @@ be turned off in the config when the scorer rejects it.
 from __future__ import annotations
 
 import csv
+import json
+import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -215,3 +217,89 @@ def format_dynamics_summary(changes: Sequence[WordChange]) -> str:
                 f"{entry.n_usages}\t{entry.n_senses}\t{entry.n_active_periods}"
             )
     return "\n".join(lines)
+
+
+def write_official_subtask1_jsonl(
+    path: Path | str, assignments: Sequence[Assignment]
+) -> None:
+    """
+    Write one language's official SemEval-2027 Task 3 Subtask 1 JSONL file.
+
+    Inputs:
+        path: Destination JSONL path (e.g., SV_subtask1.jsonl).
+        assignments: Sense assignments for that language.
+
+    Outputs:
+        None. Writes one JSON object per line with keys "word",
+        "sentence_id", and "label" (list of distinct integer cluster IDs),
+        matching ChangeIsKey/semeval2027-task3 evaluation_utils.py.
+    """
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with destination.open("w", encoding="utf-8", newline="\n") as handle:
+        for assignment in assignments:
+            labels = _integer_sense_ids(assignment)
+            record = {
+                "word": assignment.target,
+                "sentence_id": assignment.usage_id,
+                "label": labels,
+            }
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def write_official_subtask1_zip(
+    path: Path | str, assignments: Sequence[Assignment]
+) -> list[str]:
+    """
+    Write an official Codabench submission ZIP for SemEval-2027 Task 3 Subtask 1.
+
+    Inputs:
+        path: Destination .zip path.
+        assignments: Sense assignments across one or more languages.
+
+    Outputs:
+        List of archive member names written at the ZIP root (e.g.
+        ["SV_subtask1.jsonl"]). Both Subtask 1a and Subtask 1b are scored
+        from this single archive by the official evaluator.
+    """
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    by_language: dict[str, list[Assignment]] = {}
+    for item in assignments:
+        by_language.setdefault(item.language.upper(), []).append(item)
+
+    written: list[str] = []
+    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for lang_code in sorted(by_language.keys()):
+            member = f"{lang_code}_subtask1.jsonl"
+            lines = []
+            for assignment in by_language[lang_code]:
+                record = {
+                    "word": assignment.target,
+                    "sentence_id": assignment.usage_id,
+                    "label": _integer_sense_ids(assignment),
+                }
+                lines.append(json.dumps(record, ensure_ascii=False))
+            archive.writestr(member, ("\n".join(lines) + "\n").encode("utf-8"))
+            written.append(member)
+    return written
+
+
+def _integer_sense_ids(assignment: Assignment) -> list[int]:
+    """Convert sense id strings to distinct integer labels for official JSONL."""
+    if not assignment.senses:
+        raise ValueError(f"{assignment.usage_id} has no sense id.")
+    result: list[int] = []
+    seen: set[int] = set()
+    for sense in assignment.senses:
+        try:
+            value = int(sense)
+        except ValueError as exc:
+            raise ValueError(
+                f"{assignment.usage_id} has non-integer sense id {sense!r}; "
+                "official SemEval-2027 JSONL requires integer labels."
+            ) from exc
+        if value not in seen:
+            seen.add(value)
+            result.append(value)
+    return result

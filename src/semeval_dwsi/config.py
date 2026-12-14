@@ -72,6 +72,8 @@ class ClusteringSettings:
     second_sense_enabled: bool
     second_sense_min_cosine: float
     second_sense_max_margin: float
+    cluster_method: str = "agglomerative"
+    knn_k: int = 15
 
     def with_threshold(self, distance_threshold: float) -> ClusteringSettings:
         """
@@ -130,6 +132,8 @@ _TOP_LEVEL_KEYS = {
     "device",
     "centering",
     "linkage",
+    "cluster_method",
+    "knn_k",
     "distance_threshold",
     "max_clusters",
     "min_cluster_size",
@@ -211,6 +215,13 @@ def project_config_from_mapping(raw: dict) -> ProjectConfig:
     clustering = ClusteringSettings(
         centering=_bool(raw, "centering", True),
         linkage=_choice(raw, "linkage", "average", {"average", "complete"}),
+        cluster_method=_choice(
+            raw,
+            "cluster_method",
+            "agglomerative",
+            {"agglomerative", "correlation", "knn_modularity"},
+        ),
+        knn_k=_int_in_range(raw, "knn_k", 15, low=2, high=200),
         distance_threshold=_float_in_range(
             raw, "distance_threshold", 0.5, low=0.0, high=2.0
         ),

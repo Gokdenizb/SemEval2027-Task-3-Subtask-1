@@ -33,11 +33,13 @@ from semeval_dwsi.metrics.dynamics import (
     dynamics_selection_score,
     load_gold_change_scores,
     score_dynamics,
+    score_dynamics_official,
     spearman_correlation,
 )
 from semeval_dwsi.submission.write import (
     read_dynamics_submission,
     write_dynamics_submission,
+    write_official_subtask1_zip,
     write_submission,
 )
 
@@ -324,3 +326,41 @@ def test_predict_dynamics_cli_from_assignments_and_cache(tmp_path: Path) -> None
     rows_cache = read_dynamics_submission(out_from_cache, header=True)
     assert [target for _lang, target, _score in rows_cache] == ["mouse", "apple"]
     assert rows_cache[0][2] == pytest.approx(rows_assign[0][2])
+
+
+def test_official_zip_format_and_pairwise_spearman(tmp_path: Path) -> None:
+    """Official ZIP writes <LANG>_subtask1.jsonl at root with integer labels."""
+    import json
+    import zipfile
+
+    usages = [
+        _usage(f"m_p1_{i}", "sv", "mus", 1881, gold=("1",), grouping="1880-1883")
+        for i in range(10)
+    ] + [
+        _usage(f"m_p2_{i}", "sv", "mus", 1890, gold=("2",), grouping="1888-1891")
+        for i in range(10)
+    ] + [
+        _usage(f"a_p1_{i}", "sv", "apa", 1881, gold=("1",), grouping="1880-1883")
+        for i in range(10)
+    ] + [
+        _usage(f"a_p2_{i}", "sv", "apa", 1890, gold=("1",), grouping="1888-1891")
+        for i in range(10)
+    ]
+    assignments = [
+        Assignment(u.usage_id, u.language, u.target, u.gold_senses or ("1",))
+        for u in usages
+    ]
+
+    report = score_dynamics_official(usages, assignments, min_instances=10)
+    assert report.per_language["sv"] == pytest.approx(1.0)
+    assert report.languages[0].n_words == 2
+
+    zip_path = tmp_path / "submission.zip"
+    members = write_official_subtask1_zip(zip_path, assignments)
+    assert members == ["SV_subtask1.jsonl"]
+    with zipfile.ZipFile(zip_path) as archive:
+        lines = archive.read("SV_subtask1.jsonl").decode("utf-8").strip().splitlines()
+    assert len(lines) == len(assignments)
+    first = json.loads(lines[0])
+    assert set(first.keys()) == {"word", "sentence_id", "label"}
+    assert first["label"] == [1]

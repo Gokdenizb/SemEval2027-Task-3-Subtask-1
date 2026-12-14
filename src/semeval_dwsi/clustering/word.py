@@ -14,6 +14,8 @@ from semeval_dwsi.clustering.assign import to_sense_tuples
 from semeval_dwsi.clustering.geometry import cosine_distance_matrix, prepare_vectors
 from semeval_dwsi.clustering.induce import (
     build_linkage,
+    correlation_clustering,
+    knn_modularity_clustering,
     labels_from_linkage,
     merge_small_clusters,
 )
@@ -46,9 +48,21 @@ def induce_word(
     if count == 1:
         return [("1",)]
     distances = cosine_distance_matrix(prepared)
-    linked = build_linkage(distances, settings.linkage)
-    raw_labels = labels_from_linkage(
-        linked, settings.distance_threshold, settings.max_clusters
-    )
+    if settings.cluster_method == "correlation":
+        raw_labels = correlation_clustering(
+            distances, settings.distance_threshold, settings.max_clusters
+        )
+    elif settings.cluster_method == "knn_modularity":
+        raw_labels = knn_modularity_clustering(
+            distances,
+            settings.knn_k,
+            settings.distance_threshold,
+            settings.max_clusters,
+        )
+    else:
+        linked = build_linkage(distances, settings.linkage)
+        raw_labels = labels_from_linkage(
+            linked, settings.distance_threshold, settings.max_clusters
+        )
     labels = merge_small_clusters(prepared, raw_labels, settings.min_cluster_size)
     return to_sense_tuples(labels, prepared, settings)

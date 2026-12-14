@@ -38,7 +38,12 @@ from semeval_dwsi.metrics.bcubed import (
     score_words,
     selection_score,
 )
-from semeval_dwsi.metrics.dynamics import DynamicsScoreReport, score_dynamics
+from semeval_dwsi.metrics.dynamics import (
+    DynamicsScoreReport,
+    dynamics_selection_score,
+    score_dynamics,
+    score_dynamics_official,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -320,11 +325,19 @@ def grid_search(
         tuned = clustering.with_threshold(float(threshold))
         assignments = induce_assignments(usages, vectors, tuned)
         dyn_report: DynamicsScoreReport | None = None
-        if dynamics_settings is not None and resolved_gold is not None:
-            predicted_changes = compute_word_changes(
-                usages, assignments, dynamics_settings, language_periods=periods
-            )
-            dyn_report = score_dynamics(resolved_gold, predicted_changes)
+        if dynamics_settings is not None:
+            if gold_changes is not None:
+                predicted_changes = compute_word_changes(
+                    usages, assignments, dynamics_settings, language_periods=periods
+                )
+                dyn_report = score_dynamics(gold_changes, predicted_changes)
+            else:
+                dyn_report = score_dynamics_official(usages, assignments)
+                if not dyn_report.per_language and resolved_gold is not None:
+                    predicted_changes = compute_word_changes(
+                        usages, assignments, dynamics_settings, language_periods=periods
+                    )
+                    dyn_report = score_dynamics(resolved_gold, predicted_changes)
         results.append(
             ThresholdResult(
                 threshold=float(threshold),
@@ -335,21 +348,42 @@ def grid_search(
     return results
 
 
-def best_threshold(results: Sequence[ThresholdResult]) -> ThresholdResult:
+def best_threshold(
+    results: Sequence[ThresholdResult],
+    *,
+    select_by: str = "f1",
+) -> ThresholdResult:
     """
-    Choose the cut with the highest development BCubed score.
+    Choose the distance cut maximizing the selected development objective.
 
     Inputs:
         results: Outputs of grid_search. Each report must be scorable.
+        select_by: "f1" (Track 1a BCubed F1), "spearman" (Track 1b Spearman
+            rho), or "joint" (0.5 * F1 + 0.5 * rho).
 
     Outputs:
-        The result with the highest selection score. An equal score keeps
-        the larger distance threshold, which is the coarser inventory.
+        The result with the highest objective value. Equal scores keep
+        the larger distance threshold (coarser inventory).
     """
-    return max(
-        results,
-        key=lambda result: (selection_score(result.report), result.threshold),
-    )
+    if select_by not in {"f1", "spearman", "joint"}:
+        raise ValueError("select_by must be 'f1', 'spearman', or 'joint'.")
+
+    def _objective(result: ThresholdResult) -> tuple[float, float]:
+        f1 = selection_score(result.report)
+        rho = (
+            dynamics_selection_score(result.dynamics_report)
+            if (result.dynamics_report and result.dynamics_report.per_language)
+            else 0.0
+        )
+        if select_by == "f1":
+            primary = f1
+        elif select_by == "spearman":
+            primary = rho
+        else:
+            primary = 0.5 * (f1 + rho)
+        return (primary, result.threshold)
+
+    return max(results, key=_objective)
 
 
 def auto_thresholds(

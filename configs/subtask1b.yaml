@@ -11,9 +11,11 @@ max_length: 256
 batch_size: 8
 device: auto
 
-centering: true
+centering: false
 linkage: average
-distance_threshold: 0.5
+cluster_method: correlation
+knn_k: 15
+distance_threshold: 0.0222
 max_clusters: 10
 min_cluster_size: 2
 
@@ -28,7 +30,7 @@ dynamics:
   period_boundaries: null
   smoothing_alpha: 0.5
   jsd_base: 2.0
-  jsd_squared: true
+  jsd_squared: false
   aggregation: mean
   empty_period_policy: skip
   multi_sense_weighting: fractional

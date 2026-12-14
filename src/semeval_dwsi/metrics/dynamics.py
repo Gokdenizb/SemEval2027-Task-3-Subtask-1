@@ -11,16 +11,21 @@ from __future__ import annotations
 
 import csv
 import math
+import re
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from scipy.spatial.distance import jensenshannon
 from scipy.stats import spearmanr
 
 from semeval_dwsi.data.load import normalize_language
+from semeval_dwsi.data.schema import Assignment, Usage
 from semeval_dwsi.dynamics.change import WordChange
 
 MIN_WORDS_FOR_SPEARMAN = 2
+OFFICIAL_MIN_INSTANCES = 10
 
 
 @dataclass(frozen=True)
@@ -231,3 +236,128 @@ def load_gold_change_scores(
     if not changes:
         raise ValueError(f"{file_path} contains no gold change score rows.")
     return changes
+
+
+def _official_period_sort_key(period_label: str) -> tuple[float, str]:
+    """Match official evaluation_utils.period_sort_key (first 4-digit year)."""
+    match = re.search(r"\d{4}", period_label)
+    if match is None:
+        return math.inf, period_label
+    return int(match.group()), period_label
+
+
+def _official_jsd_pairs(
+    counts: dict[str, dict[str, Counter]],
+) -> dict[tuple[str, str, str], float]:
+    """
+    Compute consecutive active-period Jensen-Shannon distances matching
+    ChangeIsKey/semeval2027-task3 evaluation_utils.calculate_JSD_distances.
+    """
+    results: dict[tuple[str, str, str], float] = {}
+    for word in sorted(counts):
+        period_counts = counts[word]
+        ordered = sorted(period_counts, key=_official_period_sort_key)
+        if len(ordered) < 2:
+            continue
+        for prev_p, curr_p in zip(ordered, ordered[1:]):
+            prev_c = period_counts[prev_p]
+            curr_c = period_counts[curr_p]
+            labels = sorted(set(prev_c) | set(curr_c))
+            prev_total = sum(prev_c.values())
+            curr_total = sum(curr_c.values())
+            if prev_total <= 0 or curr_total <= 0:
+                continue
+            prev_dist = [prev_c.get(lbl, 0.0) / prev_total for lbl in labels]
+            curr_dist = [curr_c.get(lbl, 0.0) / curr_total for lbl in labels]
+            results[(word, prev_p, curr_p)] = float(
+                jensenshannon(prev_dist, curr_dist, base=2.0)
+            )
+    return results
+
+
+def score_dynamics_official(
+    usages: Sequence[Usage],
+    assignments: Sequence[Assignment],
+    *,
+    min_instances: int = OFFICIAL_MIN_INSTANCES,
+) -> DynamicsScoreReport:
+    """
+    Evaluate Subtask 1b using the exact official SemEval-2027 Task 3 metric.
+
+    Matches ChangeIsKey/semeval2027-task3 evaluation.py:
+      - Fractional counts (1 / len(labels)) per (word, period_label)
+      - Unsmoothed distributions on consecutive active periods per word
+      - Jensen-Shannon distance (sqrt(JSD), base=2.0) via scipy jensenshannon
+      - Filter pairs where both gold periods have >= min_instances (default 10)
+      - Spearman's rho across all qualifying (word, period1, period2) pairs
+        within each language.
+
+    Inputs:
+        usages: Usage records with gold_senses and grouping (period_label).
+        assignments: Predicted Track 1a assignments matched by usage_id.
+        min_instances: Minimum gold usage count in both periods (default 10).
+
+    Outputs:
+        DynamicsScoreReport where n_words stores the number of evaluated
+        (word, period1, period2) pairs per language.
+    """
+    pred_by_id = {item.usage_id: item.senses for item in assignments}
+    gold_by_lang: dict[str, dict[str, dict[str, Counter]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(Counter))
+    )
+    pred_by_lang: dict[str, dict[str, dict[str, Counter]]] = defaultdict(
+        lambda: defaultdict(lambda: defaultdict(Counter))
+    )
+
+    for usage in usages:
+        if not usage.gold_senses or usage.usage_id not in pred_by_id:
+            continue
+        period = usage.grouping if usage.grouping is not None else str(usage.year)
+        word = usage.target
+        g_weight = 1.0 / len(usage.gold_senses)
+        for sense in usage.gold_senses:
+            gold_by_lang[usage.language][word][period][sense] += g_weight
+        p_senses = pred_by_id[usage.usage_id]
+        p_weight = 1.0 / len(p_senses)
+        for sense in p_senses:
+            pred_by_lang[usage.language][word][period][sense] += p_weight
+
+    scored: list[LanguageDynamicsScore] = []
+    skipped: list[str] = []
+    for language in sorted(gold_by_lang):
+        g_counts = gold_by_lang[language]
+        p_counts = pred_by_lang[language]
+        g_jsds = _official_jsd_pairs(g_counts)
+        p_jsds = _official_jsd_pairs(p_counts)
+
+        gold_vec: list[float] = []
+        pred_vec: list[float] = []
+        for key, g_val in g_jsds.items():
+            word, p1, p2 = key
+            n1 = sum(g_counts[word][p1].values())
+            n2 = sum(g_counts[word][p2].values())
+            if n1 < min_instances or n2 < min_instances:
+                continue
+            if key not in p_jsds:
+                continue
+            gold_vec.append(g_val)
+            pred_vec.append(p_jsds[key])
+
+        if len(gold_vec) < MIN_WORDS_FOR_SPEARMAN:
+            skipped.append(language)
+            continue
+        rho, p_val = spearman_correlation(gold_vec, pred_vec)
+        scored.append(
+            LanguageDynamicsScore(
+                language=language,
+                spearman_rho=rho,
+                p_value=p_val,
+                n_words=len(gold_vec),
+            )
+        )
+
+    return DynamicsScoreReport(
+        languages=tuple(scored),
+        per_language={item.language: item.spearman_rho for item in scored},
+        skipped_languages=tuple(skipped),
+    )
